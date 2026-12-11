@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Bridge VR",
+  "description": "Full Mission Ship Bridge Simulator for maritime education and Meta Quest 3 WebXR / Unity 6 VR training.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
