@@ -301,9 +301,18 @@ export function BridgeViewport({
     }
     scene.add(sunLight);
 
-    // 5. Dynamic Ocean Plane (moves horizontally with ship so horizon is always endless!)
-    const oceanGeo = new THREE.PlaneGeometry(14000, 14000, 128, 128);
+    // 5. Radially-Dense Dynamic Ocean Plane (fine near-ship waves, endless 14km horizon)
+    const oceanGeo = new THREE.PlaneGeometry(2, 2, 160, 160);
     oceanGeo.rotateX(-Math.PI / 2);
+    const oceanPosAttr = oceanGeo.attributes.position;
+    for (let i = 0; i < oceanPosAttr.count; i++) {
+      const u = oceanPosAttr.getX(i);
+      const v = oceanPosAttr.getZ(i);
+      const wx = Math.sign(u) * Math.pow(Math.abs(u), 2.35) * 7000;
+      const wz = Math.sign(v) * Math.pow(Math.abs(v), 2.35) * 7000;
+      oceanPosAttr.setXYZ(i, wx, 0, wz);
+    }
+    oceanPosAttr.needsUpdate = true;
     const oceanMat = createOceanMaterial();
     const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
     oceanMesh.frustumCulled = false;
@@ -790,11 +799,15 @@ export function BridgeViewport({
         }
       }
 
-      // Keep ocean centered beneath ship
+      // Keep ocean centered beneath ship and sync wind, wave & Kelvin wake uniforms
+      const windRad = (cfg.windDirectionDeg * Math.PI) / 180;
       oceanMesh.position.set(own.x, 0, own.z);
       oceanMat.uniforms.uTime.value = elapsed;
       oceanMat.uniforms.uWaveHeight.value = cfg.waveHeightM;
+      oceanMat.uniforms.uWindDir.value.set(Math.sin(windRad), Math.cos(windRad));
       oceanMat.uniforms.uShipPos.value.set(own.x, 0, own.z);
+      oceanMat.uniforms.uShipHeadingRad.value = (own.headingDeg * Math.PI) / 180;
+      oceanMat.uniforms.uShipSpeedKnots.value = own.stwKnots;
 
       // 2. Time-of-day & Weather Atmosphere
       if (cfg.timeOfDay === 'night') {
@@ -912,6 +925,31 @@ export function BridgeViewport({
         bridgeRefs.overheadLights[1].intensity = 0.9 + Math.sin(elapsed * 4.5) * 0.5;
       } else {
         bridgeRefs.overheadLights[1].color.setHex(0x60a5fa);
+      }
+
+      // 3b. Subtle Lifelike Breathing & Watchkeeping Motion for Bridge Crew
+      for (let ci = 0; ci < bridgeRefs.crewMembers.length; ci++) {
+        const cm = bridgeRefs.crewMembers[ci];
+        const t = elapsed + cm.phase;
+        cm.torsoPivot.position.y = 0.96 + Math.sin(t * 1.45) * 0.006;
+        cm.torsoPivot.scale.y = 1.0 + Math.sin(t * 1.45) * 0.012;
+
+        if (cm.role === 'lookout') {
+          cm.torsoPivot.rotation.y = Math.sin(t * 0.42) * 0.14;
+          cm.headPivot.rotation.y = Math.sin(t * 0.42) * 0.34;
+          cm.headPivot.rotation.x = Math.sin(t * 0.85) * 0.04;
+        } else if (cm.role === 'oow') {
+          cm.headPivot.rotation.y = 0.1 + Math.sin(t * 0.48) * 0.18;
+          cm.headPivot.rotation.x = -0.2 + Math.sin(t * 0.72) * 0.12;
+          cm.rightArmPivot.rotation.x = 0.68 + Math.sin(t * 1.6) * 0.04;
+        } else if (cm.role === 'helmsman') {
+          cm.torsoPivot.rotation.z = Math.sin(t * 0.55) * 0.022;
+          cm.headPivot.rotation.y = Math.sin(t * 0.52) * 0.14;
+          cm.headPivot.rotation.x = -0.06 + Math.sin(t * 0.9) * 0.04;
+        } else {
+          cm.headPivot.rotation.y = Math.sin(t * 0.44) * 0.16;
+          cm.headPivot.rotation.x = -0.26 + Math.sin(t * 0.64) * 0.08;
+        }
       }
 
       // 4. Update AI Traffic Vessels, Buoys & Lighthouses

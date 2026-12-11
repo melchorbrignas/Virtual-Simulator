@@ -25,9 +25,21 @@ export interface BridgeInteractiveRefs {
   ecdisTexture: THREE.CanvasTexture;
   conningTexture: THREE.CanvasTexture;
   crewGroup: THREE.Group;
+  crewMembers: CrewMemberAnimRef[];
   clickables: THREE.Object3D[];
   teleportSurfaces: THREE.Object3D[];
   teleportPads: THREE.Object3D[];
+}
+
+export interface CrewMemberAnimRef {
+  root: THREE.Group;
+  torsoPivot: THREE.Group;
+  headPivot: THREE.Group;
+  leftArmPivot: THREE.Group;
+  rightArmPivot: THREE.Group;
+  role: 'helmsman' | 'oow' | 'lookout' | 'mate';
+  baseRotY: number;
+  phase: number;
 }
 
 export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs {
@@ -603,35 +615,367 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
   }
 
   // =========================================================================
-  // 5. VIRTUAL BRIDGE CREW (Helmsman, OOW, Lookout)
+  // 5. REALISTIC ARTICULATED BRIDGE CREW (Helmsman, OOW, Lookout, Chief Mate)
   // =========================================================================
   const crewGroup = new THREE.Group();
-  const makeCrewMember = (x: number, z: number, rotY: number, vestColor: number) => {
-    const c = new THREE.Group();
-    c.position.set(x, FLOOR_Y, z);
-    c.rotation.y = rotY;
-    const trouserMat = new THREE.MeshStandardMaterial({ color: 0x17202e, roughness: 0.85 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: vestColor, roughness: 0.72 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd1a384, roughness: 0.65 });
-    const capMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 });
+  const crewMembers: CrewMemberAnimRef[] = [];
 
-    const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.88, 10), trouserMat);
-    legs.position.y = 0.44;
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.24), shirtMat);
-    torso.position.y = 1.16;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 12), skinMat);
-    head.position.y = 1.58;
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 12), capMat);
-    cap.position.y = 1.67;
-    c.add(legs, torso, head, cap);
-    return c;
+  interface CrewSpec {
+    role: CrewMemberAnimRef['role'];
+    x: number;
+    z: number;
+    rotY: number;
+    shirtHex: number;
+    trouserHex: number;
+    skinHex: number;
+    hairHex: number;
+    highVisVest?: boolean;
+    officerStripes?: number;
+    peakedCap?: boolean;
+    heightScale?: number;
+    phase: number;
+  }
+
+  const makeRealisticCrewMember = (spec: CrewSpec): CrewMemberAnimRef => {
+    const root = new THREE.Group();
+    root.position.set(spec.x, FLOOR_Y, spec.z);
+    root.rotation.y = spec.rotY;
+    const hScale = spec.heightScale ?? 1.0;
+    root.scale.setScalar(hScale);
+
+    const trouserMat = new THREE.MeshStandardMaterial({ color: spec.trouserHex, roughness: 0.84, metalness: 0.04 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: spec.shirtHex, roughness: 0.72, metalness: 0.03 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: spec.skinHex, roughness: 0.58, metalness: 0.02 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: spec.hairHex, roughness: 0.78, metalness: 0.05 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0f141c, roughness: 0.34, metalness: 0.12 });
+    const navyTrimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.12 });
+    const goldBraidMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.25, metalness: 0.88 });
+    const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const irisMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
+
+    // 1. Grounded Shoes & Articulated Left/Right Legs
+    for (const side of [-1, 1]) {
+      const hipX = side * 0.105;
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.065, 0.24), shoeMat);
+      shoe.position.set(hipX, 0.032, -0.04);
+      shoe.castShadow = true;
+
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.054, 0.44, 12), trouserMat);
+      shin.position.set(hipX, 0.26, 0.01);
+      shin.castShadow = true;
+
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.065, 0.44, 12), trouserMat);
+      thigh.position.set(hipX, 0.68, 0);
+      thigh.castShadow = true;
+
+      root.add(shoe, shin, thigh);
+    }
+
+    // Pelvis, Belt & Brass Buckle + VHF Belt Radio
+    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.155, 0.16, 14), trouserMat);
+    pelvis.scale.set(1.16, 1.0, 0.72);
+    pelvis.position.y = 0.89;
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.169, 0.169, 0.042, 14), shoeMat);
+    belt.scale.set(1.16, 1.0, 0.73);
+    belt.position.y = 0.945;
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.044, 0.025), goldBraidMat);
+    buckle.position.set(0, 0.945, -0.125);
+    const radioBody = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.10, 0.035), navyTrimMat);
+    radioBody.position.set(0.195, 0.94, -0.02);
+    const radioAntenna = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.12, 6), shoeMat);
+    radioAntenna.position.set(0.205, 1.04, -0.02);
+    root.add(pelvis, belt, buckle, radioBody, radioAntenna);
+
+    // 2. Sculpted Torso Pivot (Chest, Collar, Tie / High-Vis Vest, Epaulettes)
+    const torsoPivot = new THREE.Group();
+    torsoPivot.position.set(0, 0.96, 0);
+
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.188, 0.148, 0.46, 16), shirtMat);
+    chest.scale.set(1.15, 1.0, 0.68);
+    chest.position.y = 0.24;
+    chest.castShadow = true;
+    torsoPivot.add(chest);
+
+    const shoulderYoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.30, 8, 12), shirtMat);
+    shoulderYoke.rotation.z = Math.PI / 2;
+    shoulderYoke.scale.set(0.9, 1.0, 0.92);
+    shoulderYoke.position.set(0, 0.43, 0);
+    shoulderYoke.castShadow = true;
+    torsoPivot.add(shoulderYoke);
+
+    // Shirt collar & necktie
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.086, 0.055, 14), shirtMat);
+    collar.position.set(0, 0.48, -0.005);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.28, 0.016), navyTrimMat);
+    tie.position.set(0, 0.32, -0.128);
+    tie.rotation.x = -0.05;
+    torsoPivot.add(collar, tie);
+
+    if (spec.highVisVest) {
+      const vestMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.62, metalness: 0.04 });
+      const reflectorMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.22, metalness: 0.45 });
+      const vest = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.158, 0.41, 16), vestMat);
+      vest.scale.set(1.16, 1.0, 0.72);
+      vest.position.y = 0.225;
+      torsoPivot.add(vest);
+
+      for (const stripeY of [0.13, 0.25]) {
+        const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.197, 0.182, 0.036, 16), reflectorMat);
+        stripe.scale.set(1.17, 1.0, 0.73);
+        stripe.position.y = stripeY;
+        torsoPivot.add(stripe);
+      }
+    } else if (spec.officerStripes && spec.officerStripes > 0) {
+      for (const side of [-1, 1]) {
+        const ep = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.016, 0.052), navyTrimMat);
+        ep.position.set(side * 0.165, 0.495, 0);
+        ep.rotation.z = -side * 0.14;
+        torsoPivot.add(ep);
+        for (let st = 0; st < spec.officerStripes; st++) {
+          const braid = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.019, 0.054), goldBraidMat);
+          braid.position.set(side * (0.145 + st * 0.018), 0.497, 0);
+          braid.rotation.z = -side * 0.14;
+          torsoPivot.add(braid);
+        }
+      }
+      // Officer chest name badge
+      const badge = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.024, 0.01), navyTrimMat);
+      badge.position.set(0.095, 0.34, -0.125);
+      torsoPivot.add(badge);
+    }
+
+    // 3. Articulated Arms & Hands
+    const buildArm = (side: -1 | 1): THREE.Group => {
+      const armPivot = new THREE.Group();
+      armPivot.position.set(side * 0.235, 0.43, 0);
+
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.24, 10), shirtMat);
+      sleeve.position.y = -0.11;
+      sleeve.castShadow = true;
+
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), skinMat);
+      elbow.position.y = -0.23;
+
+      const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.22, 10), skinMat);
+      forearm.position.set(0, -0.33, -0.05);
+      forearm.rotation.x = 0.45;
+      forearm.castShadow = true;
+
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 10), skinMat);
+      hand.scale.set(0.85, 1.15, 0.65);
+      hand.position.set(0, -0.43, -0.11);
+
+      armPivot.add(sleeve, elbow, forearm, hand);
+      torsoPivot.add(armPivot);
+      return armPivot;
+    };
+
+    const leftArmPivot = buildArm(-1);
+    const rightArmPivot = buildArm(1);
+
+    // Role-specific hand poses & marine props
+    if (spec.role === 'lookout') {
+      leftArmPivot.rotation.set(1.05, 0.12, -0.22);
+      rightArmPivot.rotation.set(1.05, -0.12, 0.22);
+      // 7x50 Marine Binoculars held at eye/upper-chest level
+      const binoGroup = new THREE.Group();
+      binoGroup.position.set(0, 0.55, -0.24);
+      const binoMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.48, metalness: 0.35 });
+      const lensMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.12, metalness: 0.85 });
+      for (const bx of [-0.036, 0.036]) {
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.018, 0.13, 12), binoMat);
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.x = bx;
+        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.01, 12), lensMat);
+        lens.rotation.x = Math.PI / 2;
+        lens.position.set(bx, 0, -0.066);
+        binoGroup.add(barrel, lens);
+      }
+      const bridgeBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.018, 0.04), binoMat);
+      binoGroup.add(bridgeBar);
+      torsoPivot.add(binoGroup);
+    } else if (spec.role === 'oow') {
+      // Right hand operating ECDIS trackball, left hand holding clipboard
+      rightArmPivot.rotation.set(0.68, -0.18, 0.05);
+      leftArmPivot.rotation.set(0.45, 0.2, -0.1);
+      const clipboard = new THREE.Mesh(
+        new THREE.BoxGeometry(0.20, 0.015, 0.27),
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 })
+      );
+      clipboard.position.set(-0.02, -0.44, -0.17);
+      clipboard.rotation.x = 0.35;
+      const chartSheet = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.17, 0.23),
+        new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9 })
+      );
+      chartSheet.rotation.x = -Math.PI / 2;
+      chartSheet.position.y = 0.009;
+      clipboard.add(chartSheet);
+      leftArmPivot.add(clipboard);
+    } else if (spec.role === 'helmsman') {
+      leftArmPivot.rotation.set(0.55, 0.08, -0.08);
+      rightArmPivot.rotation.set(0.55, -0.08, 0.08);
+    } else {
+      // Chief Mate examining paper nautical chart
+      leftArmPivot.rotation.set(0.58, 0.15, -0.08);
+      rightArmPivot.rotation.set(0.64, -0.15, 0.08);
+    }
+
+    // 4. Neck, Sculpted Head, Facial Features & Officer Peaked Cap
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 0.49, 0);
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.062, 0.10, 12), skinMat);
+    neck.position.y = 0.04;
+    headPivot.add(neck);
+
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.108, 16, 14), skinMat);
+    cranium.scale.set(0.88, 1.08, 0.96);
+    cranium.position.y = 0.165;
+    cranium.castShadow = true;
+    headPivot.add(cranium);
+
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.086, 12, 10), skinMat);
+    jaw.scale.set(0.86, 0.85, 0.92);
+    jaw.position.set(0, 0.125, -0.018);
+    headPivot.add(jaw);
+
+    const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.028, 4, 8), skinMat);
+    nose.position.set(0, 0.165, -0.102);
+    nose.rotation.x = -0.22;
+    headPivot.add(nose);
+
+    for (const ex of [-0.036, 0.036]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), eyeWhiteMat);
+      eye.scale.set(1.1, 0.75, 0.7);
+      eye.position.set(ex, 0.184, -0.09);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 8), irisMat);
+      pupil.position.set(ex, 0.184, -0.098);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), skinMat);
+      ear.scale.set(0.45, 1.15, 0.75);
+      ear.position.set(ex > 0 ? 0.095 : -0.095, 0.165, 0.005);
+      headPivot.add(eye, pupil, ear);
+    }
+
+    const hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.111, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      hairMat
+    );
+    hairCap.scale.set(0.9, 1.05, 0.98);
+    hairCap.position.set(0, 0.178, 0.012);
+    hairCap.rotation.x = 0.25;
+    headPivot.add(hairCap);
+
+    if (spec.peakedCap) {
+      const capCrown = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.125, 0.104, 0.055, 16),
+        new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.48 })
+      );
+      capCrown.position.set(0, 0.275, -0.006);
+      const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.036, 16), navyTrimMat);
+      capBand.position.set(0, 0.24, -0.004);
+      const capVisor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.105, 0.112, 0.012, 14, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
+        shoeMat
+      );
+      capVisor.position.set(0, 0.224, -0.055);
+      capVisor.rotation.y = Math.PI;
+      capVisor.rotation.x = 0.22;
+      const capBadge = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), goldBraidMat);
+      capBadge.scale.set(1.0, 1.2, 0.5);
+      capBadge.position.set(0, 0.258, -0.108);
+      headPivot.add(capCrown, capBand, capVisor, capBadge);
+    } else {
+      // Navy watch / utility cap
+      const watchCap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.114, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        navyTrimMat
+      );
+      watchCap.position.set(0, 0.20, 0.0);
+      const watchVisor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.13, 0.012, 0.065),
+        navyTrimMat
+      );
+      watchVisor.position.set(0, 0.215, -0.11);
+      watchVisor.rotation.x = 0.16;
+      headPivot.add(watchCap, watchVisor);
+    }
+
+    torsoPivot.add(headPivot);
+    root.add(torsoPivot);
+    crewGroup.add(root);
+
+    return {
+      root,
+      torsoPivot,
+      headPivot,
+      leftArmPivot,
+      rightArmPivot,
+      role: spec.role,
+      baseRotY: spec.rotY,
+      phase: spec.phase,
+    };
   };
-  // Helmsman standing slightly right/behind wheel, OOW at ECDIS, Lookout near port forward window
-  crewGroup.add(
-    makeCrewMember(-0.75, -2.95, 0.15, 0xe2e8f0),
-    makeCrewMember(2.45, -3.55, -0.35, 0xf8fafc),
-    makeCrewMember(-4.6, -4.45, 0.1, 0xeab308)
+
+  crewMembers.push(
+    makeRealisticCrewMember({
+      role: 'helmsman',
+      x: -0.72,
+      z: -3.02,
+      rotY: -0.18,
+      shirtHex: 0xf1f5f9,
+      trouserHex: 0x162030,
+      skinHex: 0xd4a17e,
+      hairHex: 0x1f1916,
+      officerStripes: 1,
+      peakedCap: true,
+      heightScale: 1.0,
+      phase: 0.4,
+    }),
+    makeRealisticCrewMember({
+      role: 'oow',
+      x: 2.48,
+      z: -3.52,
+      rotY: 0.46,
+      shirtHex: 0xf8fafc,
+      trouserHex: 0x131c2b,
+      skinHex: 0xe3b899,
+      hairHex: 0x3b2a1e,
+      officerStripes: 3,
+      peakedCap: true,
+      heightScale: 1.03,
+      phase: 1.9,
+    }),
+    makeRealisticCrewMember({
+      role: 'lookout',
+      x: -4.6,
+      z: -4.45,
+      rotY: 0.08,
+      shirtHex: 0x1e293b,
+      trouserHex: 0x17202e,
+      skinHex: 0xb9825c,
+      hairHex: 0x171412,
+      highVisVest: true,
+      peakedCap: false,
+      heightScale: 0.98,
+      phase: 3.1,
+    }),
+    makeRealisticCrewMember({
+      role: 'mate',
+      x: 3.02,
+      z: -1.05,
+      rotY: -2.75,
+      shirtHex: 0xe2e8f0,
+      trouserHex: 0x162030,
+      skinHex: 0xc99672,
+      hairHex: 0x475569,
+      officerStripes: 4,
+      peakedCap: true,
+      heightScale: 1.02,
+      phase: 4.5,
+    })
   );
+
   bridgeGroup.add(crewGroup);
 
   shipRoot.add(bridgeGroup);
@@ -660,6 +1004,7 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
     ecdisTexture: ecdisObj.tex,
     conningTexture: conningObj.tex,
     crewGroup,
+    crewMembers,
     clickables,
     teleportSurfaces,
     teleportPads,
