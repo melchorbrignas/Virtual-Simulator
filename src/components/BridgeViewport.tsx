@@ -952,6 +952,14 @@ export function BridgeViewport({
         }
       }
 
+      // 3c. Animate University of Cebu Flags with Apparent Wind
+      const apparentWindKn = cfg.windSpeedKnots + Math.abs(own.stwKnots) * 0.85;
+      bridgeRefs.flagUniforms.uTime.value = elapsed;
+      bridgeRefs.flagUniforms.uWindStrength.value = THREE.MathUtils.clamp(apparentWindKn / 16, 0.45, 1.85);
+      for (let fi = 0; fi < bridgeRefs.flagPivots.length; fi++) {
+        bridgeRefs.flagPivots[fi].rotation.y = 0.28 + Math.sin(elapsed * 1.45 + fi * 1.1) * 0.11;
+      }
+
       // 4. Update AI Traffic Vessels, Buoys & Lighthouses
       for (const tv of trafficRef.current) {
         const m = worldRefs.current.trafficMeshes.get(tv.id);

@@ -672,7 +672,7 @@ export default function App() {
           onClick={() => setScreen('menu')}
           className="text-base font-display font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-sky-300 transition-colors"
         >
-          Meridian Bridge VR
+          UCMETC FULL SIMULATOR
         </button>
 
         {/* Zone 2: 4 Single-line Navigation Links */}

@@ -159,7 +159,7 @@ export function exportTrainingReportPdf(record: StudentRecord) {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(17);
-  doc.text('MERIDIAN BRIDGE VR — MARITIME TRAINING REPORT', 15, 16);
+  doc.text('UCMETC FULL SIMULATOR — MARITIME TRAINING REPORT', 15, 16);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.text('Full Mission Ship Bridge Simulator Evaluation Summary', 15, 24);

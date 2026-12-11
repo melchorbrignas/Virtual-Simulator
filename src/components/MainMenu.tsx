@@ -55,14 +55,21 @@ export function MainMenu({
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#0b1320] p-7 flex flex-col justify-between space-y-6">
             <div className="space-y-3">
-              <div className="text-xs font-medium text-sky-400">
-                Meta Quest 3 WebXR &amp; Unity 6 Maritime Training Platform
+              <div className="flex items-center gap-3">
+                <img
+                  src="/assets/aistudio/UC_LOGO__1__c23bcfcc.png"
+                  alt="University of Cebu"
+                  className="h-9 w-auto rounded bg-white px-1.5 py-0.5 object-contain"
+                />
+                <div className="text-xs font-medium text-sky-400">
+                  Meta Quest 3 WebXR &amp; Unity 6 Maritime Training Platform
+                </div>
               </div>
               <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight text-balance">
-                Full Mission Ship Bridge Simulator
+                UCMETC FULL SIMULATOR
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-                Operate a merchant vessel from an interactive 3D bridge with realistic hydrodynamic inertia, steering wheel &amp; engine telegraph physics, X-Band ARPA Radar, ECDIS electronic charts, AIS, and crew communications.
+                Full Mission Ship Bridge Simulator — operate a merchant vessel from an interactive 3D bridge with realistic hydrodynamic inertia, steering wheel &amp; engine telegraph physics, X-Band ARPA Radar, ECDIS electronic charts, AIS, and crew communications.
               </p>
             </div>
 
