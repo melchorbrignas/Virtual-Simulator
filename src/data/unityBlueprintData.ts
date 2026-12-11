@@ -6,12 +6,23 @@ export interface UnityScriptSpec {
 }
 
 export const UNITY_HIERARCHY_TREE = `ShipBridgeSimulator_Quest3.unity
-├── XR_Rig_Origin (OVRCameraRig / XROrigin - LocalFloor)
+├── XR_Rig_Origin (OVRCameraRig + PlayerLocomotor - LocalFloor, parented to OwnShip_Root)
 │   ├── TrackingSpace
 │   │   ├── CenterEyeAnchor (MainCamera, Near: 0.12, Far: 15000, MSAA 4x)
-│   │   ├── LeftHandAnchor (Meta XR Interaction Hand/Controller Interactor)
-│   │   └── RightHandAnchor (Meta XR Interaction Hand/Controller Interactor)
-│   └── TeleportAnchors (Helm, ECDIS, Radar, PortWing, StarboardWing)
+│   │   ├── LeftHandAnchor
+│   │   │   ├── ControllerInteractor (Poke / Grab / RayInteractor)
+│   │   │   └── TeleportInteractor (Meta XR Parabolic Arc Raycaster + TeleportArcVisual)
+│   │   └── RightHandAnchor
+│   │       ├── ControllerInteractor (Poke / Grab / RayInteractor)
+│   │       └── TeleportInteractor (Optional Dominant-Hand Teleport Raycaster)
+│   └── TeleportHotspots (TeleportInteractable Snap Anchors)
+│       ├── Pad_HelmStation
+│       ├── Pad_ECDISWorkstation
+│       ├── Pad_RadarConsole
+│       ├── Pad_PortBridgeWing
+│       ├── Pad_StarboardBridgeWing
+│       ├── Pad_CaptainsChair
+│       └── Pad_InstructorStation
 ├── SimulationManagers
 │   ├── NavigationManager (Authoritative VesselState + Simulation Clock)
 │   ├── WeatherManager (Directional Sun, FogExp2, RainVFX, Wind/Current)
@@ -21,6 +32,8 @@ export const UNITY_HIERARCHY_TREE = `ShipBridgeSimulator_Quest3.unity
 ├── OwnShip_Root (ShipController + ShipPhysicsManager)
 │   ├── Hull_And_Foredeck (LOD0/LOD1/LOD2, Cargo Hatches, Cranes, Foremast)
 │   ├── Bridge_Superstructure (Baked Lightmaps + Static Occlusion)
+│   │   ├── BridgeDeck_WalkableSurfaces (TeleportInteractable Layer: BridgeDeck)
+│   │   ├── PortAndStarboardWings (TeleportInteractable Layer: BridgeWings)
 │   │   ├── BridgeWindows_Panoramic (URP Thin Glass Shader)
 │   │   ├── HelmConsole
 │   │   │   ├── SteeringWheel_Interactable (VRSteeringWheel + Grabbable)
@@ -30,6 +43,7 @@ export const UNITY_HIERARCHY_TREE = `ShipBridgeSimulator_Quest3.unity
 │   │   │   └── SpeedLogDisplay_Panel (SpeedLogDisplay.cs)
 │   │   ├── RadarWorkstation (RadarSystem + RenderTexture PPI)
 │   │   ├── ECDISWorkstation (ECDISSystem + Chart Overlay)
+│   │   ├── InstructorStation_Console (Telemetry Monitor + Fault Panel)
 │   │   └── VHF_Radio_Panel (CommunicationManager + CrewAIManager)
 │   └── NavLights_Group (Port Red, Starboard Green, Masthead White)
 └── MaritimeWorld_Sector
@@ -474,6 +488,180 @@ namespace MeridianBridgeVR.Instruments
 
             if (rpmText != null)
                 rpmText.text = $"{Mathf.RoundToInt(state.engineRpm)} RPM";
+        }
+    }
+}`,
+  },
+  {
+    filename: 'VRTeleportationSetup.cs',
+    system: 'Meta XR Interaction SDK Locomotion',
+    summary: 'Parabolic TeleportInteractor raycaster, hotspot snapping across bridge wings & instructor station, and ship-local locomotion.',
+    code: `using System;
+using System.Collections.Generic;
+using Oculus.Interaction;
+using Oculus.Interaction.Locomotion;
+using UnityEngine;
+
+namespace MeridianBridgeVR.Locomotion
+{
+    public enum BridgeStationHotspot
+    {
+        Helm,
+        ECDIS,
+        Radar,
+        PortBridgeWing,
+        StarboardBridgeWing,
+        CaptainsChair,
+        InstructorStation
+    }
+
+    [Serializable]
+    public struct TeleportStationBinding
+    {
+        public BridgeStationHotspot station;
+        public TeleportInteractable hotspotInteractable;
+        public Transform anchorTransform;
+        public Renderer ringRenderer;
+    }
+
+    /// <summary>
+    /// Integrates Meta XR Interaction SDK TeleportInteractor (parabolic arc raycaster)
+    /// with ship-relative bridge decks, port/starboard wings, and instructor stations.
+    /// </summary>
+    public class VRTeleportationSetup : MonoBehaviour
+    {
+        [Header("Meta XR Rig & Ship Parent")]
+        [SerializeField] private Transform ownShipRoot;
+        [SerializeField] private Transform xrRigOrigin;
+        [SerializeField] private FirstPersonLocomotor playerLocomotor;
+
+        [Header("Meta XR Interaction SDK Teleport Interactors")]
+        [SerializeField] private TeleportInteractor leftTeleportInteractor;
+        [SerializeField] private TeleportInteractor rightTeleportInteractor;
+        [SerializeField] private BestHoverInteractorGroup leftInteractorGroup;
+
+        [Header("Bridge Wings & Instructor Station Hotspots")]
+        [SerializeField] private List<TeleportStationBinding> stationHotspots = new List<TeleportStationBinding>();
+        [SerializeField] private TeleportInteractable wheelhouseFloorInteractable;
+        [SerializeField] private TeleportInteractable portWingFloorInteractable;
+        [SerializeField] private TeleportInteractable starboardWingFloorInteractable;
+
+        [Header("Visual & Haptic Comfort")]
+        [SerializeField] private Color activeStationColor = new Color(0.20f, 0.83f, 0.60f, 0.95f);
+        [SerializeField] private Color idleHotspotColor = new Color(0.22f, 0.74f, 0.97f, 0.65f);
+        [SerializeField] private OVRInput.Controller leftControllerMask = OVRInput.Controller.LTouch;
+
+        public BridgeStationHotspot CurrentStation { get; private set; } = BridgeStationHotspot.Helm;
+        public event Action<BridgeStationHotspot> OnStationTeleported;
+
+        private void Awake()
+        {
+            // Keep XR Rig parented to OwnShip_Root so pitch, roll, and heading stay locked to the vessel
+            if (ownShipRoot != null && xrRigOrigin != null && xrRigOrigin.parent != ownShipRoot)
+            {
+                xrRigOrigin.SetParent(ownShipRoot, worldPositionStays: false);
+            }
+        }
+
+        private void OnEnable()
+        {
+            if (playerLocomotor != null)
+            {
+                playerLocomotor.WhenLocomotionPerformed += HandleLocomotionPerformed;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (playerLocomotor != null)
+            {
+                playerLocomotor.WhenLocomotionPerformed -= HandleLocomotionPerformed;
+            }
+        }
+
+        private void Update()
+        {
+            // Activate parabolic teleport raycaster while holding Left Grip or Thumbstick Forward
+            bool wantTeleportArc = OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, leftControllerMask);
+            if (leftTeleportInteractor != null)
+            {
+                leftTeleportInteractor.gameObject.SetActive(wantTeleportArc);
+            }
+        }
+
+        public void TeleportToStation(BridgeStationHotspot station)
+        {
+            foreach (var binding in stationHotspots)
+            {
+                if (binding.station != station || binding.anchorTransform == null) continue;
+
+                LocomotionEvent evt = new LocomotionEvent(
+                    GetInstanceID(),
+                    binding.anchorTransform.position,
+                    binding.anchorTransform.rotation,
+                    LocomotionEvent.TranslationType.Absolute,
+                    LocomotionEvent.RotationType.Absolute
+                );
+                playerLocomotor?.HandleLocomotionEvent(evt);
+                SetActiveStationHighlight(station);
+                TriggerTeleportHaptic();
+                break;
+            }
+        }
+
+        private void HandleLocomotionPerformed(LocomotionEvent evt)
+        {
+            if (evt.Translation == LocomotionEvent.TranslationType.None) return;
+
+            TriggerTeleportHaptic();
+
+            // Detect whether player landed on a Bridge Wing or Instructor Station hotspot
+            Vector3 rigLocalPos = ownShipRoot != null
+                ? ownShipRoot.InverseTransformPoint(xrRigOrigin.position)
+                : xrRigOrigin.position;
+
+            BridgeStationHotspot closest = CurrentStation;
+            float bestDistSq = 0.65f * 0.65f;
+
+            foreach (var binding in stationHotspots)
+            {
+                if (binding.anchorTransform == null) continue;
+                Vector3 anchorLocal = ownShipRoot != null
+                    ? ownShipRoot.InverseTransformPoint(binding.anchorTransform.position)
+                    : binding.anchorTransform.position;
+
+                float distSq = (rigLocalPos - anchorLocal).sqrMagnitude;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    closest = binding.station;
+                }
+            }
+
+            SetActiveStationHighlight(closest);
+        }
+
+        private void SetActiveStationHighlight(BridgeStationHotspot active)
+        {
+            CurrentStation = active;
+            foreach (var binding in stationHotspots)
+            {
+                if (binding.ringRenderer == null) continue;
+                binding.ringRenderer.material.color =
+                    binding.station == active ? activeStationColor : idleHotspotColor;
+            }
+            OnStationTeleported?.Invoke(active);
+        }
+
+        private void TriggerTeleportHaptic()
+        {
+            OVRInput.SetControllerVibration(0.35f, 0.45f, leftControllerMask);
+            Invoke(nameof(StopHaptic), 0.045f);
+        }
+
+        private void StopHaptic()
+        {
+            OVRInput.SetControllerVibration(0f, 0f, leftControllerMask);
         }
     }
 }`,

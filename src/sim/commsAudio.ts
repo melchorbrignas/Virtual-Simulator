@@ -207,6 +207,37 @@ class MaritimeAudioEngine {
     }
   }
 
+  playCollisionAlarm(severity: 'warning' | 'imminent') {
+    this.init();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const pulses = severity === 'imminent' ? 4 : 2;
+    const step = severity === 'imminent' ? 0.2 : 0.28;
+
+    for (let i = 0; i < pulses; i++) {
+      const start = now + i * step;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = severity === 'imminent' ? 'sawtooth' : 'square';
+      const freq = severity === 'imminent' ? (i % 2 === 0 ? 1040 : 780) : i % 2 === 0 ? 880 : 660;
+      osc.frequency.setValueAtTime(freq, start);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 2200;
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(severity === 'imminent' ? 0.19 : 0.11, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + step * 0.8);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + step * 0.85);
+    }
+  }
+
   speakCrew(text: string) {
     if (this.muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {

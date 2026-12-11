@@ -1,5 +1,7 @@
 import {
+  BuoyMark,
   CoastalLandmark,
+  CollisionAlarmState,
   EnvironmentConfig,
   FailureState,
   TrafficVessel,
@@ -329,3 +331,136 @@ export function stepTrafficVessels(
     };
   });
 }
+
+export function detectCollisionHazard(
+  own: VesselState,
+  profile: VesselProfile,
+  traffic: TrafficVessel[],
+  landmarks: CoastalLandmark[],
+  buoys: BuoyMark[]
+): CollisionAlarmState | null {
+  let bestHazard: CollisionAlarmState | null = null;
+  const ownHalfLen = profile.lengthMeters * 0.45;
+  const cogRad = (own.cogDeg * Math.PI) / 180;
+  const ownDirX = Math.sin(cogRad);
+  const ownDirZ = -Math.cos(cogRad);
+
+  const consider = (candidate: CollisionAlarmState) => {
+    if (!bestHazard) {
+      bestHazard = candidate;
+      return;
+    }
+    if (candidate.severity === 'imminent' && bestHazard.severity !== 'imminent') {
+      bestHazard = candidate;
+    } else if (
+      candidate.severity === bestHazard.severity &&
+      candidate.distanceMeters < bestHazard.distanceMeters
+    ) {
+      bestHazard = candidate;
+    }
+  };
+
+  // 1. Check Traffic Vessels
+  for (const t of traffic) {
+    const distM = t.rangeNm * NM_TO_METERS;
+    const clearanceM = Math.max(0, distM - ownHalfLen - t.lengthM * 0.45);
+    const isImminent =
+      clearanceM < 220 ||
+      (t.cpaNm < 0.22 && t.tcpaMin > 0 && t.tcpaMin < 4.5 && Math.abs(own.sogKnots) > 1.0);
+
+    if (isImminent) {
+      consider({
+        key: `vessel:${t.id}:imminent`,
+        severity: 'imminent',
+        sourceType: 'vessel',
+        targetName: t.name,
+        distanceMeters: clearanceM,
+        bearingDeg: t.bearingDeg,
+        cpaNm: t.cpaNm,
+        tcpaMin: t.tcpaMin,
+        message: `Imminent collision risk with ${t.name} (${Math.round(clearanceM)} m clear, CPA ${t.cpaNm.toFixed(2)} NM, TCPA ${t.tcpaMin.toFixed(1)} min).`,
+      });
+    } else if (t.collisionRisk === 'danger') {
+      consider({
+        key: `vessel:${t.id}:warning`,
+        severity: 'warning',
+        sourceType: 'vessel',
+        targetName: t.name,
+        distanceMeters: clearanceM,
+        bearingDeg: t.bearingDeg,
+        cpaNm: t.cpaNm,
+        tcpaMin: t.tcpaMin,
+        message: `Close-quarters CPA alert with ${t.name} (BRG ${Math.round(t.bearingDeg).toString().padStart(3, '0')}°, CPA ${t.cpaNm.toFixed(2)} NM).`,
+      });
+    }
+  }
+
+  // 2. Check Coastal Landmarks, Breakwaters, Islands & Shoals
+  for (const lm of landmarks) {
+    const dx = lm.x - own.x;
+    const dz = lm.z - own.z;
+    const centerDist = Math.hypot(dx, dz);
+    const clearanceM = Math.max(0, centerDist - lm.radiusM - ownHalfLen);
+    const bearingDeg = normalizeDeg((Math.atan2(dx, -dz) * 180) / Math.PI);
+    const closingDot = centerDist > 1 ? (dx * ownDirX + dz * ownDirZ) / centerDist : 1;
+    const isClosing = own.sogKnots > 0.6 && closingDot > 0.25;
+
+    if (clearanceM < 160 || (clearanceM < 320 && isClosing && own.sogKnots > 6)) {
+      consider({
+        key: `landmark:${lm.id}:imminent`,
+        severity: 'imminent',
+        sourceType: lm.type === 'shoal' ? 'shoal' : 'landmark',
+        targetName: lm.name,
+        distanceMeters: clearanceM,
+        bearingDeg,
+        message: `Imminent ${lm.type === 'shoal' ? 'grounding' : 'allision'} hazard: ${lm.name} at ${Math.round(clearanceM)} m (BRG ${Math.round(bearingDeg).toString().padStart(3, '0')}°).`,
+      });
+    } else if (clearanceM < 380 && isClosing) {
+      consider({
+        key: `landmark:${lm.id}:warning`,
+        severity: 'warning',
+        sourceType: lm.type === 'shoal' ? 'shoal' : 'landmark',
+        targetName: lm.name,
+        distanceMeters: clearanceM,
+        bearingDeg,
+        message: `Approaching ${lm.name} (${Math.round(clearanceM)} m clear). Alter course or reduce speed.`,
+      });
+    }
+  }
+
+  // 3. Check Shallow Water / Under-Keel Clearance Grounding
+  if (own.depthUnderKeelM < 1.8) {
+    consider({
+      key: `ukc:imminent`,
+      severity: 'imminent',
+      sourceType: 'shoal',
+      targetName: 'Shallow Seabed',
+      distanceMeters: own.depthUnderKeelM,
+      bearingDeg: own.headingDeg,
+      message: `Critical Under-Keel Clearance (${own.depthUnderKeelM.toFixed(1)} m) — grounding imminent.`,
+    });
+  }
+
+  // 4. Check Buoy Collision Proximity
+  for (const b of buoys) {
+    const dx = b.x - own.x;
+    const dz = b.z - own.z;
+    const dist = Math.hypot(dx, dz);
+    const clearanceM = Math.max(0, dist - ownHalfLen * 0.7);
+    if (clearanceM < 75) {
+      const bearingDeg = normalizeDeg((Math.atan2(dx, -dz) * 180) / Math.PI);
+      consider({
+        key: `buoy:${b.id}:warning`,
+        severity: 'warning',
+        sourceType: 'buoy',
+        targetName: b.name,
+        distanceMeters: clearanceM,
+        bearingDeg,
+        message: `Close proximity to seamark ${b.name} (${Math.round(clearanceM)} m).`,
+      });
+    }
+  }
+
+  return bestHazard;
+}
+

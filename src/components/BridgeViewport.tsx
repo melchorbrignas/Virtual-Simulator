@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
 import {
   BridgeStation,
   BuoyMark,
@@ -39,20 +41,28 @@ interface BridgeViewportProps {
   radarGain: number;
   radarSeaClutter: number;
   radarHeadUp: boolean;
+  collisionAlarmSeverity?: 'warning' | 'imminent' | null;
   onWheelChange: (deltaDeg: number) => void;
+  onCenterHelm?: () => void;
   onTelegraphStep: (order: TelegraphOrder) => void;
   onToggleAutopilot: () => void;
   onEmergencyStop: () => void;
   onOpenInstrument: (panel: 'radar' | 'ecdis') => void;
+  onCycleRadarRange?: () => void;
+  onToggleRadarMode?: () => void;
+  onCycleStation?: () => void;
+  onSelectStation?: (station: BridgeStation) => void;
+  onSoundWhistle?: () => void;
 }
 
 const STATION_OFFSETS: Record<BridgeStation, { pos: THREE.Vector3; yaw: number; pitch: number }> = {
   helm: { pos: new THREE.Vector3(0, 17.65, -2.95), yaw: 0, pitch: -0.08 },
   ecdis: { pos: new THREE.Vector3(1.85, 17.65, -3.55), yaw: -0.1, pitch: -0.25 },
   radar: { pos: new THREE.Vector3(-1.68, 17.65, -3.55), yaw: 0.1, pitch: -0.25 },
-  port_wing: { pos: new THREE.Vector3(-12.2, 17.65, -2.5), yaw: 0.35, pitch: -0.05 },
-  starboard_wing: { pos: new THREE.Vector3(12.2, 17.65, -2.5), yaw: -0.35, pitch: -0.05 },
-  captain_chair: { pos: new THREE.Vector3(2.2, 17.6, -2.4), yaw: 0.18, pitch: -0.04 },
+  port_wing: { pos: new THREE.Vector3(-12.2, 17.65, -2.2), yaw: 0.35, pitch: -0.05 },
+  starboard_wing: { pos: new THREE.Vector3(12.2, 17.65, -2.2), yaw: -0.35, pitch: -0.05 },
+  captain_chair: { pos: new THREE.Vector3(2.2, 17.6, -2.1), yaw: 0.18, pitch: -0.04 },
+  instructor: { pos: new THREE.Vector3(-3.4, 17.65, 0.35), yaw: -0.14, pitch: -0.06 },
   chase: { pos: new THREE.Vector3(0, 38, 115), yaw: 0, pitch: -0.2 },
 };
 
@@ -70,11 +80,18 @@ export function BridgeViewport({
   radarGain,
   radarSeaClutter,
   radarHeadUp,
+  collisionAlarmSeverity,
   onWheelChange,
+  onCenterHelm,
   onTelegraphStep,
   onToggleAutopilot,
   onEmergencyStop,
   onOpenInstrument,
+  onCycleRadarRange,
+  onToggleRadarMode,
+  onCycleStation,
+  onSelectStation,
+  onSoundWhistle,
 }: BridgeViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
@@ -92,11 +109,18 @@ export function BridgeViewport({
     radarGain,
     radarSeaClutter,
     radarHeadUp,
+    collisionAlarmSeverity,
     onWheelChange,
+    onCenterHelm,
     onTelegraphStep,
     onToggleAutopilot,
     onEmergencyStop,
     onOpenInstrument,
+    onCycleRadarRange,
+    onToggleRadarMode,
+    onCycleStation,
+    onSelectStation,
+    onSoundWhistle,
   });
   propsRef.current = {
     envConfig,
@@ -107,11 +131,18 @@ export function BridgeViewport({
     radarGain,
     radarSeaClutter,
     radarHeadUp,
+    collisionAlarmSeverity,
     onWheelChange,
+    onCenterHelm,
     onTelegraphStep,
     onToggleAutopilot,
     onEmergencyStop,
     onOpenInstrument,
+    onCycleRadarRange,
+    onToggleRadarMode,
+    onCycleStation,
+    onSelectStation,
+    onSoundWhistle,
   };
 
   const worldRefs = useRef<{
@@ -284,6 +315,130 @@ export function BridgeViewport({
     bridgeRefs.shipRoot.add(xrRig);
     scene.add(bridgeRefs.shipRoot);
 
+    // 6b. Meta Quest 3 Touch Plus Controllers + Optional Hand Tracking
+    const controllerModelFactory = new XRControllerModelFactory();
+    const handModelFactory = new XRHandModelFactory();
+
+    interface XrCtrlEntry {
+      controller: THREE.XRTargetRaySpace;
+      grip: THREE.XRGripSpace;
+      hand: THREE.XRHandSpace;
+      handedness: 'left' | 'right' | 'none';
+      laser: THREE.Line;
+      laserMat: THREE.LineBasicMaterial;
+      reticle: THREE.Mesh;
+      grabbedControl: 'none' | 'wheel' | 'telegraph';
+      prevPos: THREE.Vector3;
+      telegraphAccum: number;
+      hapticStepAccum: number;
+      onConnected: (e: THREE.Event & { data?: XRInputSource }) => void;
+      onDisconnected: () => void;
+    }
+
+    const laserGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -4.5),
+    ]);
+    const reticleGeo = new THREE.SphereGeometry(0.018, 10, 10);
+
+    const xrControllers: XrCtrlEntry[] = [0, 1].map((idx) => {
+      const controller = renderer.xr.getController(idx);
+      const grip = renderer.xr.getControllerGrip(idx);
+      const hand = renderer.xr.getHand(idx);
+
+      grip.add(controllerModelFactory.createControllerModel(grip));
+      hand.add(handModelFactory.createHandModel(hand, 'mesh'));
+
+      const laserMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.78,
+      });
+      const laser = new THREE.Line(laserGeo, laserMat);
+      laser.visible = false;
+      controller.add(laser);
+
+      const reticle = new THREE.Mesh(
+        reticleGeo,
+        new THREE.MeshBasicMaterial({ color: 0x34d399 })
+      );
+      reticle.visible = false;
+      controller.add(reticle);
+
+      xrRig.add(controller, grip, hand);
+
+      const entry: XrCtrlEntry = {
+        controller,
+        grip,
+        hand,
+        handedness: idx === 0 ? 'left' : 'right',
+        laser,
+        laserMat,
+        reticle,
+        grabbedControl: 'none',
+        prevPos: new THREE.Vector3(),
+        telegraphAccum: 0,
+        hapticStepAccum: 0,
+        onConnected: (e: THREE.Event & { data?: XRInputSource }) => {
+          const h = e.data?.handedness;
+          entry.handedness = h === 'left' || h === 'right' ? h : 'none';
+        },
+        onDisconnected: () => {
+          entry.handedness = 'none';
+        },
+      };
+      controller.addEventListener('connected', entry.onConnected as never);
+      controller.addEventListener('disconnected', entry.onDisconnected);
+      return entry;
+    });
+
+    // 6c. Meta XR Parabolic Teleportation Arc Raycaster Visuals (Ship-local space)
+    const ARC_POINTS = 28;
+    const teleportArcPositions = new Float32Array(ARC_POINTS * 3);
+    const teleportArcGeo = new THREE.BufferGeometry();
+    teleportArcGeo.setAttribute('position', new THREE.BufferAttribute(teleportArcPositions, 3));
+    const teleportArcMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const teleportArcLine = new THREE.Line(teleportArcGeo, teleportArcMat);
+    teleportArcLine.visible = false;
+    teleportArcLine.frustumCulled = false;
+    bridgeRefs.shipRoot.add(teleportArcLine);
+
+    const teleportRingGeo = new THREE.RingGeometry(0.24, 0.34, 28);
+    teleportRingGeo.rotateX(-Math.PI / 2);
+    const teleportDotGeo = new THREE.CircleGeometry(0.11, 16);
+    teleportDotGeo.rotateX(-Math.PI / 2);
+    const teleportBeaconGeo = new THREE.TorusGeometry(0.27, 0.016, 8, 24);
+    teleportBeaconGeo.rotateX(Math.PI / 2);
+
+    const teleportRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const teleportDotMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const teleportTargetGroup = new THREE.Group();
+    teleportTargetGroup.add(
+      new THREE.Mesh(teleportRingGeo, teleportRingMat),
+      new THREE.Mesh(teleportDotGeo, teleportDotMat),
+      (() => {
+        const m = new THREE.Mesh(teleportBeaconGeo, teleportRingMat);
+        m.position.y = 0.08;
+        return m;
+      })()
+    );
+    teleportTargetGroup.visible = false;
+    bridgeRefs.shipRoot.add(teleportTargetGroup);
+
     // 7. Rain Particle System
     const rainCount = 900;
     const rainPos = new Float32Array(rainCount * 3);
@@ -354,6 +509,13 @@ export function BridgeViewport({
         }
         if (ctrl === 'open_ecdis') {
           propsRef.current.onOpenInstrument('ecdis');
+          return;
+        }
+        if (ctrl === 'teleport_pad') {
+          const stId = hits[0].object.userData.stationId as BridgeStation;
+          lookOffsetRef.current.walkX = 0;
+          lookOffsetRef.current.walkZ = 0;
+          propsRef.current.onSelectStation?.(stId);
           return;
         }
       }
@@ -445,6 +607,132 @@ export function BridgeViewport({
     const _sunCol = new THREE.Color();
     const _deepCol = new THREE.Color();
     const _shallowCol = new THREE.Color();
+    const _xrRayMatrix = new THREE.Matrix4();
+    const _xrRayOrigin = new THREE.Vector3();
+    const _xrRayDir = new THREE.Vector3();
+    const _xrCtrlPos = new THREE.Vector3();
+    const _xrRaycaster = new THREE.Raycaster();
+    _xrRaycaster.far = 18.0;
+
+    // Pre-allocated Parabolic Teleportation helpers (zero GC)
+    const _invShipMatrix = new THREE.Matrix4();
+    const _arcOriginLocal = new THREE.Vector3();
+    const _arcDirLocal = new THREE.Vector3();
+    const _arcVelLocal = new THREE.Vector3();
+    const _arcPPrevLocal = new THREE.Vector3();
+    const _arcPNextLocal = new THREE.Vector3();
+    const _arcPPrevWorld = new THREE.Vector3();
+    const _arcPNextWorld = new THREE.Vector3();
+    const _arcSegDirWorld = new THREE.Vector3();
+    const _arcHitLocal = new THREE.Vector3();
+    const _teleRaycaster = new THREE.Raycaster();
+
+    const isWalkableDeck = (lx: number, lz: number): boolean => {
+      const inWheelhouse = lx >= -5.75 && lx <= 5.75 && lz >= -3.85 && lz <= 0.92;
+      const inPortWing = lx >= -14.25 && lx <= -5.75 && lz >= -3.7 && lz <= -1.3;
+      const inStbdWing = lx >= 5.75 && lx <= 14.25 && lz >= -3.7 && lz <= -1.3;
+      const blockedByDesk =
+        (lx >= 2.25 && lx <= 4.55 && lz >= -0.85 && lz <= 0.45) ||
+        (lx >= -4.35 && lx <= -2.45 && lz >= -0.9 && lz <= 0.0);
+      return (inWheelhouse || inPortWing || inStbdWing) && !blockedByDesk;
+    };
+
+    const commitTeleport = (targetX: number, targetZ: number, stationId: BridgeStation | null) => {
+      if (stationId) {
+        lookOffsetRef.current.walkX = 0;
+        lookOffsetRef.current.walkZ = 0;
+        propsRef.current.onSelectStation?.(stationId);
+      } else {
+        const curSt = propsRef.current.activeStation === 'chase' ? 'helm' : propsRef.current.activeStation;
+        const base = STATION_OFFSETS[curSt];
+        lookOffsetRef.current.walkX = targetX - base.pos.x;
+        lookOffsetRef.current.walkZ = targetZ - base.pos.z;
+      }
+      if (renderer.xr.isPresenting) {
+        xrRig.position.x = targetX;
+        xrRig.position.z = targetZ;
+      }
+    };
+
+    const pulseControllerHaptic = (handednessOrIdx: number, strength = 0.4, durationMs = 24) => {
+      const session = renderer.xr.getSession();
+      if (!session) return;
+      const src = session.inputSources[handednessOrIdx];
+      const actuator = src?.gamepad?.hapticActuators?.[0];
+      if (actuator && 'pulse' in actuator) {
+        (actuator as { pulse: (val: number, dur: number) => Promise<boolean> })
+          .pulse(strength, durationMs)
+          .catch(() => {});
+      }
+    };
+
+    const xrSelectStartHandlers = xrControllers.map((entry, idx) => () => {
+      _xrRayMatrix.identity().extractRotation(entry.controller.matrixWorld);
+      _xrRayOrigin.setFromMatrixPosition(entry.controller.matrixWorld);
+      _xrRayDir.set(0, 0, -1).applyMatrix4(_xrRayMatrix).normalize();
+      _xrRaycaster.set(_xrRayOrigin, _xrRayDir);
+
+      const hits = _xrRaycaster.intersectObjects(bridgeRefs.clickables, false);
+      if (hits.length === 0) return;
+
+      const ctrl = hits[0].object.userData.controlType;
+      entry.controller.getWorldPosition(entry.prevPos);
+      entry.telegraphAccum = 0;
+      entry.hapticStepAccum = 0;
+
+      if (ctrl === 'helm_wheel') {
+        entry.grabbedControl = 'wheel';
+        pulseControllerHaptic(idx, 0.35, 22);
+      } else if (ctrl === 'engine_telegraph') {
+        entry.grabbedControl = 'telegraph';
+        pulseControllerHaptic(idx, 0.45, 28);
+      } else if (ctrl === 'autopilot_btn') {
+        propsRef.current.onToggleAutopilot();
+        pulseControllerHaptic(idx, 0.6, 35);
+      } else if (ctrl === 'estop_btn') {
+        propsRef.current.onEmergencyStop();
+        pulseControllerHaptic(idx, 0.9, 80);
+      } else if (ctrl === 'open_radar') {
+        propsRef.current.onCycleRadarRange?.();
+        pulseControllerHaptic(idx, 0.35, 20);
+      } else if (ctrl === 'open_ecdis') {
+        propsRef.current.onToggleRadarMode?.();
+        pulseControllerHaptic(idx, 0.35, 20);
+      } else if (ctrl === 'teleport_pad') {
+        const stId = hits[0].object.userData.stationId as BridgeStation;
+        const px = hits[0].object.userData.padX as number;
+        const pz = hits[0].object.userData.padZ as number;
+        commitTeleport(px, pz, stId);
+        pulseControllerHaptic(idx, 0.55, 32);
+      }
+    });
+
+    const xrSelectEndHandlers = xrControllers.map((entry) => () => {
+      entry.grabbedControl = 'none';
+    });
+
+    xrControllers.forEach((entry, idx) => {
+      entry.controller.addEventListener('selectstart', xrSelectStartHandlers[idx]);
+      entry.controller.addEventListener('selectend', xrSelectEndHandlers[idx]);
+    });
+
+    const xrButtonEdge = {
+      leftX: false,
+      leftY: false,
+      leftGrip: false,
+      rightA: false,
+      rightB: false,
+      rightGrip: false,
+      telegraphStepReady: true,
+    };
+
+    const teleportState = {
+      valid: false,
+      localX: 0,
+      localZ: 0,
+      snappedStation: null as BridgeStation | null,
+    };
+
     const clock = new THREE.Clock();
 
     let radarSweepRad = 0;
@@ -485,6 +773,22 @@ export function BridgeViewport({
         own.rollRad,
         'YXZ'
       );
+      bridgeRefs.shipRoot.updateMatrixWorld(true);
+
+      // Subtle 3D beacon modulation on Teleport Hotspot Pads
+      const padGlow = 0.48 + 0.22 * Math.sin(elapsed * 2.4);
+      for (let p = 0; p < bridgeRefs.teleportPads.length; p++) {
+        const pad = bridgeRefs.teleportPads[p];
+        const ringMat = pad.userData.ringMat as THREE.MeshBasicMaterial | undefined;
+        const discMat = pad.userData.discMat as THREE.MeshBasicMaterial | undefined;
+        const isCurrent = pad.userData.stationId === station;
+        if (ringMat) {
+          ringMat.opacity = isCurrent ? 0.95 : padGlow;
+        }
+        if (discMat) {
+          discMat.opacity = isCurrent ? 0.28 : 0.12;
+        }
+      }
 
       // Keep ocean centered beneath ship
       oceanMesh.position.set(own.x, 0, own.z);
@@ -598,6 +902,18 @@ export function BridgeViewport({
         nl.visible = own.navLightsOn;
       });
 
+      // Bridge Alarm Overhead Beacon Light
+      const alarmSev = propsRef.current.collisionAlarmSeverity;
+      if (alarmSev === 'imminent') {
+        bridgeRefs.overheadLights[1].color.setHex(0xef4444);
+        bridgeRefs.overheadLights[1].intensity = 1.1 + Math.sin(elapsed * 9.0) * 0.9;
+      } else if (alarmSev === 'warning') {
+        bridgeRefs.overheadLights[1].color.setHex(0xf59e0b);
+        bridgeRefs.overheadLights[1].intensity = 0.9 + Math.sin(elapsed * 4.5) * 0.5;
+      } else {
+        bridgeRefs.overheadLights[1].color.setHex(0x60a5fa);
+      }
+
       // 4. Update AI Traffic Vessels, Buoys & Lighthouses
       for (const tv of trafficRef.current) {
         const m = worldRefs.current.trafficMeshes.get(tv.id);
@@ -665,8 +981,11 @@ export function BridgeViewport({
         }
       }
 
-      // 6. Camera Station Damping + WASD Bridge Walking (skipped in XR mode so head tracking owns camera)
+      // 6. Camera Station Damping + WASD / WebXR Touch Plus Locomotion & Parabolic Teleportation
       if (!renderer.xr.isPresenting) {
+        teleportArcLine.visible = false;
+        teleportTargetGroup.visible = false;
+
         const walkSpeed = 2.8 * dt;
         const yaw = lookOffsetRef.current.yaw;
         if (keysDown['KeyW']) {
@@ -685,11 +1004,18 @@ export function BridgeViewport({
           lookOffsetRef.current.walkX += Math.cos(yaw) * walkSpeed;
           lookOffsetRef.current.walkZ -= Math.sin(yaw) * walkSpeed;
         }
-        // Keep walking constrained inside bridge & wings
-        lookOffsetRef.current.walkX = THREE.MathUtils.clamp(lookOffsetRef.current.walkX, -13, 13);
-        lookOffsetRef.current.walkZ = THREE.MathUtils.clamp(lookOffsetRef.current.walkZ, -1.8, 2.5);
 
         const base = STATION_OFFSETS[station];
+        if (station !== 'chase') {
+          const clampedX = THREE.MathUtils.clamp(base.pos.x + lookOffsetRef.current.walkX, -14.2, 14.2);
+          const clampedZ = THREE.MathUtils.clamp(base.pos.z + lookOffsetRef.current.walkZ, -3.85, 0.92);
+          lookOffsetRef.current.walkX = clampedX - base.pos.x;
+          lookOffsetRef.current.walkZ = clampedZ - base.pos.z;
+        } else {
+          lookOffsetRef.current.walkX = 0;
+          lookOffsetRef.current.walkZ = 0;
+        }
+
         _targetCamPos.set(
           base.pos.x + (station === 'chase' ? 0 : lookOffsetRef.current.walkX),
           base.pos.y,
@@ -712,6 +1038,320 @@ export function BridgeViewport({
           10,
           dt
         );
+      } else {
+        // Active Meta Quest 3 WebXR Session:
+        // 1. Poll Touch Plus Thumbsticks, Face Buttons & Left-Grip Parabolic Teleporter
+        let teleportGripActive = false;
+        const vrStation = station === 'chase' ? 'helm' : station;
+        const vrBase = STATION_OFFSETS[vrStation];
+        const xrSession = renderer.xr.getSession();
+
+        if (xrSession) {
+          for (let sIdx = 0; sIdx < xrSession.inputSources.length; sIdx++) {
+            const src = xrSession.inputSources[sIdx];
+            const gp = src.gamepad;
+            if (!gp) continue;
+
+            const stickX = Math.abs(gp.axes[2] ?? 0) > 0.16 ? gp.axes[2] : 0;
+            const stickY = Math.abs(gp.axes[3] ?? 0) > 0.16 ? gp.axes[3] : 0;
+
+            if (src.handedness === 'left') {
+              // Left Thumbstick: Smooth continuous locomotion across wheelhouse & bridge wings
+              const nextTotalX = THREE.MathUtils.clamp(
+                vrBase.pos.x + lookOffsetRef.current.walkX + stickX * 2.6 * dt,
+                -14.2,
+                14.2
+              );
+              const nextTotalZ = THREE.MathUtils.clamp(
+                vrBase.pos.z + lookOffsetRef.current.walkZ + stickY * 2.6 * dt,
+                -3.85,
+                0.92
+              );
+              lookOffsetRef.current.walkX = nextTotalX - vrBase.pos.x;
+              lookOffsetRef.current.walkZ = nextTotalZ - vrBase.pos.z;
+
+              // X button: Toggle Autopilot
+              const xPressed = Boolean(gp.buttons[4]?.pressed);
+              if (xPressed && !xrButtonEdge.leftX) {
+                propsRef.current.onToggleAutopilot();
+                pulseControllerHaptic(sIdx, 0.5, 30);
+              }
+              xrButtonEdge.leftX = xPressed;
+
+              // Y button: Sound Ship Foghorn / Whistle
+              const yPressed = Boolean(gp.buttons[5]?.pressed);
+              if (yPressed && !xrButtonEdge.leftY) {
+                propsRef.current.onSoundWhistle?.();
+                pulseControllerHaptic(sIdx, 0.65, 60);
+              }
+              xrButtonEdge.leftY = yPressed;
+
+              // Left Grip: Hold to cast Meta XR Parabolic Teleportation Arc, release to teleport
+              const leftGripPressed = Boolean(gp.buttons[1]?.pressed);
+              if (leftGripPressed) {
+                teleportGripActive = true;
+                const leftCtrl =
+                  xrControllers.find((c) => c.handedness === 'left') ?? xrControllers[sIdx] ?? xrControllers[0];
+
+                leftCtrl.controller.updateMatrixWorld(true);
+                _invShipMatrix.copy(bridgeRefs.shipRoot.matrixWorld).invert();
+
+                _xrRayOrigin.setFromMatrixPosition(leftCtrl.controller.matrixWorld);
+                _xrRayMatrix.identity().extractRotation(leftCtrl.controller.matrixWorld);
+                _xrRayDir.set(0, 0, -1).applyMatrix4(_xrRayMatrix).normalize();
+
+                // Transform ray origin & forward vector into Ship-local frame so waves/turns never jitter arc
+                _arcOriginLocal.copy(_xrRayOrigin).applyMatrix4(_invShipMatrix);
+                _arcPNextWorld.copy(_xrRayOrigin).add(_xrRayDir);
+                _arcDirLocal.copy(_arcPNextWorld).applyMatrix4(_invShipMatrix).sub(_arcOriginLocal).normalize();
+                _arcVelLocal.copy(_arcDirLocal).multiplyScalar(9.8);
+
+                teleportState.valid = false;
+                teleportState.snappedStation = null;
+
+                let hitFound = false;
+                let hitX = 0;
+                let hitY = 16.02;
+                let hitZ = 0;
+                const gravityY = -9.81;
+                const segDt = 0.055;
+
+                _arcPPrevLocal.copy(_arcOriginLocal);
+                teleportArcPositions[0] = _arcPPrevLocal.x;
+                teleportArcPositions[1] = _arcPPrevLocal.y;
+                teleportArcPositions[2] = _arcPPrevLocal.z;
+
+                for (let step = 1; step < ARC_POINTS; step++) {
+                  if (hitFound) {
+                    teleportArcPositions[step * 3] = hitX;
+                    teleportArcPositions[step * 3 + 1] = hitY;
+                    teleportArcPositions[step * 3 + 2] = hitZ;
+                    continue;
+                  }
+
+                  const t = step * segDt;
+                  _arcPNextLocal.set(
+                    _arcOriginLocal.x + _arcVelLocal.x * t,
+                    _arcOriginLocal.y + _arcVelLocal.y * t + 0.5 * gravityY * t * t,
+                    _arcOriginLocal.z + _arcVelLocal.z * t
+                  );
+
+                  // World-space segment raycast against Teleport Pads & Walkable Surfaces
+                  _arcPPrevWorld.copy(_arcPPrevLocal).applyMatrix4(bridgeRefs.shipRoot.matrixWorld);
+                  _arcPNextWorld.copy(_arcPNextLocal).applyMatrix4(bridgeRefs.shipRoot.matrixWorld);
+                  _arcSegDirWorld.copy(_arcPNextWorld).sub(_arcPPrevWorld);
+                  const segLen = _arcSegDirWorld.length();
+
+                  if (segLen > 0.0001) {
+                    _arcSegDirWorld.divideScalar(segLen);
+                    _teleRaycaster.set(_arcPPrevWorld, _arcSegDirWorld);
+                    _teleRaycaster.far = segLen;
+
+                    const padHits = _teleRaycaster.intersectObjects(bridgeRefs.teleportPads, false);
+                    if (padHits.length > 0) {
+                      hitFound = true;
+                      const padObj = padHits[0].object;
+                      hitX = padObj.userData.padX as number;
+                      hitY = 16.025;
+                      hitZ = padObj.userData.padZ as number;
+                      teleportState.valid = true;
+                      teleportState.snappedStation = padObj.userData.stationId as BridgeStation;
+                      teleportState.localX = hitX;
+                      teleportState.localZ = hitZ;
+                    } else {
+                      const floorHits = _teleRaycaster.intersectObjects(bridgeRefs.teleportSurfaces, false);
+                      if (floorHits.length > 0) {
+                        hitFound = true;
+                        _arcHitLocal.copy(floorHits[0].point).applyMatrix4(_invShipMatrix);
+                        hitX = _arcHitLocal.x;
+                        hitY = _arcHitLocal.y + 0.025;
+                        hitZ = _arcHitLocal.z;
+                        const walkable = isWalkableDeck(hitX, hitZ);
+                        teleportState.valid = walkable;
+                        teleportState.snappedStation = null;
+                        teleportState.localX = hitX;
+                        teleportState.localZ = hitZ;
+                      }
+                    }
+                  }
+
+                  if (hitFound) {
+                    teleportArcPositions[step * 3] = hitX;
+                    teleportArcPositions[step * 3 + 1] = hitY;
+                    teleportArcPositions[step * 3 + 2] = hitZ;
+                  } else {
+                    teleportArcPositions[step * 3] = _arcPNextLocal.x;
+                    teleportArcPositions[step * 3 + 1] = _arcPNextLocal.y;
+                    teleportArcPositions[step * 3 + 2] = _arcPNextLocal.z;
+                    _arcPPrevLocal.copy(_arcPNextLocal);
+                  }
+                }
+
+                teleportArcGeo.attributes.position.needsUpdate = true;
+                teleportArcLine.visible = true;
+
+                const arcColor = !hitFound
+                  ? 0x64748b
+                  : teleportState.snappedStation
+                    ? 0x34d399
+                    : teleportState.valid
+                      ? 0x38bdf8
+                      : 0xf87171;
+                teleportArcMat.color.setHex(arcColor);
+                teleportRingMat.color.setHex(arcColor);
+                teleportDotMat.color.setHex(arcColor);
+
+                if (hitFound) {
+                  teleportTargetGroup.visible = true;
+                  teleportTargetGroup.position.set(hitX, hitY, hitZ);
+                  const pulseScale = teleportState.snappedStation ? 1.18 : 1.0;
+                  teleportTargetGroup.scale.setScalar(pulseScale);
+                } else {
+                  teleportTargetGroup.visible = false;
+                }
+              } else if (xrButtonEdge.leftGrip) {
+                // Left Grip released -> execute teleport if target valid
+                if (teleportState.valid) {
+                  commitTeleport(teleportState.localX, teleportState.localZ, teleportState.snappedStation);
+                  pulseControllerHaptic(sIdx, 0.55, 36);
+                }
+                teleportState.valid = false;
+                teleportState.snappedStation = null;
+                teleportArcLine.visible = false;
+                teleportTargetGroup.visible = false;
+              }
+              xrButtonEdge.leftGrip = leftGripPressed;
+            } else if (src.handedness === 'right') {
+              // Right Thumbstick X: Proportional Helm Steering Wheel
+              if (stickX !== 0) {
+                propsRef.current.onWheelChange(stickX * 230 * dt);
+              }
+
+              // Right Thumbstick Y: Stepped Engine Telegraph Ahead / Astern
+              if (Math.abs(stickY) > 0.65) {
+                if (xrButtonEdge.telegraphStepReady) {
+                  xrButtonEdge.telegraphStepReady = false;
+                  const curOrder = vesselStateRef.current.telegraphOrder;
+                  const curIdx = TELEGRAPH_STEPS.findIndex((s) => s.order === curOrder);
+                  const nextIdx = THREE.MathUtils.clamp(
+                    curIdx + (stickY < 0 ? 1 : -1),
+                    0,
+                    TELEGRAPH_STEPS.length - 1
+                  );
+                  if (nextIdx !== curIdx) {
+                    propsRef.current.onTelegraphStep(TELEGRAPH_STEPS[nextIdx].order);
+                    pulseControllerHaptic(sIdx, 0.55, 32);
+                  }
+                }
+              } else {
+                xrButtonEdge.telegraphStepReady = true;
+              }
+
+              // A button: Center Helm (Midships 0°)
+              const aPressed = Boolean(gp.buttons[4]?.pressed);
+              if (aPressed && !xrButtonEdge.rightA) {
+                propsRef.current.onCenterHelm?.();
+                pulseControllerHaptic(sIdx, 0.45, 25);
+              }
+              xrButtonEdge.rightA = aPressed;
+
+              // B button: Emergency Stop Engine
+              const bPressed = Boolean(gp.buttons[5]?.pressed);
+              if (bPressed && !xrButtonEdge.rightB) {
+                propsRef.current.onEmergencyStop();
+                pulseControllerHaptic(sIdx, 0.85, 70);
+              }
+              xrButtonEdge.rightB = bPressed;
+
+              // Right Grip: Cycle Bridge Stations (Helm -> Port Wing -> Starboard Wing -> ECDIS -> Radar -> Instructor)
+              const gripPressed = Boolean(gp.buttons[1]?.pressed);
+              if (gripPressed && !xrButtonEdge.rightGrip) {
+                propsRef.current.onCycleStation?.();
+                pulseControllerHaptic(sIdx, 0.35, 20);
+              }
+              xrButtonEdge.rightGrip = gripPressed;
+            }
+          }
+        }
+
+        if (!teleportGripActive) {
+          teleportArcLine.visible = false;
+          teleportTargetGroup.visible = false;
+        }
+
+        // 2. Position XR Rig on Bridge Deck Floor (y = 16.0m because local-floor adds user standing eye height)
+        xrRig.position.x = THREE.MathUtils.damp(
+          xrRig.position.x,
+          vrBase.pos.x + lookOffsetRef.current.walkX,
+          9,
+          dt
+        );
+        xrRig.position.y = 16.0;
+        xrRig.position.z = THREE.MathUtils.damp(
+          xrRig.position.z,
+          vrBase.pos.z + lookOffsetRef.current.walkZ,
+          9,
+          dt
+        );
+
+        // 3. Per-Controller Laser Raycasting & Physical Grab Dragging
+        xrControllers.forEach((entry, idx) => {
+          entry.controller.getWorldPosition(_xrCtrlPos);
+
+          if (entry.grabbedControl === 'wheel') {
+            const dx = _xrCtrlPos.x - entry.prevPos.x;
+            entry.prevPos.copy(_xrCtrlPos);
+            const deltaDeg = dx * 560;
+            if (Math.abs(deltaDeg) > 0.25) {
+              propsRef.current.onWheelChange(deltaDeg);
+              entry.hapticStepAccum += Math.abs(deltaDeg);
+              if (entry.hapticStepAccum >= 18) {
+                entry.hapticStepAccum = 0;
+                pulseControllerHaptic(idx, 0.28, 16);
+              }
+            }
+          } else if (entry.grabbedControl === 'telegraph') {
+            const dz = _xrCtrlPos.z - entry.prevPos.z;
+            entry.prevPos.copy(_xrCtrlPos);
+            entry.telegraphAccum += dz;
+            if (Math.abs(entry.telegraphAccum) > 0.055) {
+              const dir = entry.telegraphAccum < 0 ? 1 : -1;
+              entry.telegraphAccum = 0;
+              const curOrder = vesselStateRef.current.telegraphOrder;
+              const curIdx = TELEGRAPH_STEPS.findIndex((s) => s.order === curOrder);
+              const nextIdx = THREE.MathUtils.clamp(curIdx + dir, 0, TELEGRAPH_STEPS.length - 1);
+              if (nextIdx !== curIdx) {
+                propsRef.current.onTelegraphStep(TELEGRAPH_STEPS[nextIdx].order);
+                pulseControllerHaptic(idx, 0.5, 28);
+              }
+            }
+          }
+
+          // Hide straight pointer laser on left hand while parabolic teleport arc is active
+          if (teleportGripActive && entry.handedness === 'left') {
+            entry.laser.visible = false;
+            entry.reticle.visible = false;
+            return;
+          }
+
+          entry.laser.visible = true;
+
+          // Laser pointer hover raycast
+          _xrRayMatrix.identity().extractRotation(entry.controller.matrixWorld);
+          _xrRayOrigin.copy(_xrCtrlPos);
+          _xrRayDir.set(0, 0, -1).applyMatrix4(_xrRayMatrix).normalize();
+          _xrRaycaster.set(_xrRayOrigin, _xrRayDir);
+          const hits = _xrRaycaster.intersectObjects(bridgeRefs.clickables, false);
+
+          if (hits.length > 0) {
+            entry.laserMat.color.setHex(0x34d399);
+            entry.reticle.visible = true;
+            entry.reticle.position.set(0, 0, -hits[0].distance);
+          } else {
+            entry.laserMat.color.setHex(0x38bdf8);
+            entry.reticle.visible = false;
+          }
+        });
       }
 
       renderer.render(scene, camera);
@@ -727,6 +1367,40 @@ export function BridgeViewport({
       }
     };
 
+    const onXrSessionStart = () => {
+      cancelAnimationFrame(frameId);
+      window.clearTimeout(frameId);
+      lookOffsetRef.current = { yaw: 0, pitch: 0, walkX: 0, walkZ: 0 };
+      const st = propsRef.current.activeStation === 'chase' ? 'helm' : propsRef.current.activeStation;
+      const base = STATION_OFFSETS[st];
+      xrRig.position.set(base.pos.x, 16.0, base.pos.z);
+      xrControllers.forEach((c) => {
+        c.laser.visible = true;
+      });
+      clock.getDelta();
+      renderer.setAnimationLoop(renderStep);
+    };
+
+    const onXrSessionEnd = () => {
+      renderer.setAnimationLoop(null);
+      teleportArcLine.visible = false;
+      teleportTargetGroup.visible = false;
+      xrButtonEdge.leftGrip = false;
+      xrControllers.forEach((c) => {
+        c.laser.visible = false;
+        c.reticle.visible = false;
+        c.grabbedControl = 'none';
+      });
+      const base = STATION_OFFSETS[propsRef.current.activeStation];
+      xrRig.position.copy(base.pos);
+      camera.position.set(0, 0, 0);
+      clock.getDelta();
+      tick();
+    };
+
+    renderer.xr.addEventListener('sessionstart', onXrSessionStart);
+    renderer.xr.addEventListener('sessionend', onXrSessionEnd);
+
     tick();
 
     return () => {
@@ -734,6 +1408,23 @@ export function BridgeViewport({
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       renderer.setAnimationLoop(null);
+      renderer.xr.removeEventListener('sessionstart', onXrSessionStart);
+      renderer.xr.removeEventListener('sessionend', onXrSessionEnd);
+      xrControllers.forEach((entry, idx) => {
+        entry.controller.removeEventListener('selectstart', xrSelectStartHandlers[idx]);
+        entry.controller.removeEventListener('selectend', xrSelectEndHandlers[idx]);
+        entry.controller.removeEventListener('connected', entry.onConnected as never);
+        entry.controller.removeEventListener('disconnected', entry.onDisconnected);
+      });
+      laserGeo.dispose();
+      reticleGeo.dispose();
+      teleportArcGeo.dispose();
+      teleportArcMat.dispose();
+      teleportRingGeo.dispose();
+      teleportDotGeo.dispose();
+      teleportBeaconGeo.dispose();
+      teleportRingMat.dispose();
+      teleportDotMat.dispose();
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);

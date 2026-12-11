@@ -7,6 +7,7 @@ export type BridgeStation =
   | 'port_wing'
   | 'starboard_wing'
   | 'captain_chair'
+  | 'instructor'
   | 'chase';
 
 export type NavigationEnvironmentId =
@@ -252,3 +253,16 @@ export interface CrewMessage {
   text: string;
   priority: 'info' | 'advisory' | 'alert';
 }
+
+export interface CollisionAlarmState {
+  key: string;
+  severity: 'warning' | 'imminent';
+  sourceType: 'vessel' | 'landmark' | 'shoal' | 'buoy';
+  targetName: string;
+  distanceMeters: number;
+  bearingDeg: number;
+  cpaNm?: number;
+  tcpaMin?: number;
+  message: string;
+}
+

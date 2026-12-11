@@ -16,6 +16,7 @@ import {
 import {
   AppScreen,
   BridgeStation,
+  CollisionAlarmState,
   CrewMessage,
   EnvironmentConfig,
   EvaluationMetrics,
@@ -31,6 +32,7 @@ import {
 import { TELEGRAPH_STEPS, VESSEL_PROFILES, getTelegraphStep } from './sim/vessels';
 import { getEnvironmentWorld, TRAINING_MODULES } from './sim/scenarios';
 import {
+  detectCollisionHazard,
   formatLatLon,
   normalizeDeg,
   stepShipPhysics,
@@ -141,6 +143,8 @@ export default function App() {
 
   const [hudVessel, setHudVessel] = useState<VesselState>(vesselStateRef.current);
   const [hudTraffic, setHudTraffic] = useState<TrafficVessel[]>(worldData.traffic);
+  const [collisionAlarm, setCollisionAlarm] = useState<CollisionAlarmState | null>(null);
+  const [silencedAlarmKey, setSilencedAlarmKey] = useState<string | null>(null);
 
   // Objectives & Evaluation
   const [objectives, setObjectives] = useState<TrainingObjective[]>(
@@ -172,7 +176,7 @@ export default function App() {
     usedAstern: false,
     usedBowThruster: false,
     steeringRestored: false,
-    lowCpaWarned: false,
+    lastAlarmKey: '' as string,
   });
 
   const [crewMessages, setCrewMessages] = useState<CrewMessage[]>([
@@ -269,8 +273,10 @@ export default function App() {
         usedAstern: false,
         usedBowThruster: false,
         steeringRestored: false,
-        lowCpaWarned: false,
+        lastAlarmKey: '',
       };
+      setCollisionAlarm(null);
+      setSilencedAlarmKey(null);
 
       setEvalMetrics({
         headingAccuracyScore: 95,
@@ -376,18 +382,24 @@ export default function App() {
         setHudVessel(nextOwn);
         setHudTraffic(nextTraffic);
 
-        // Collision warning check
-        const dangerVessel = nextTraffic.find((t) => t.collisionRisk === 'danger');
-        if (dangerVessel && !flagsRef.current.lowCpaWarned) {
-          flagsRef.current.lowCpaWarned = true;
-          maritimeAudio.playAlarmChime();
-          pushCrewMsg(
-            'Lookout',
-            `Close quarters warning! ${dangerVessel.name} bearing ${Math.round(dangerVessel.bearingDeg)}° at ${dangerVessel.rangeNm.toFixed(2)} NM, CPA ${dangerVessel.cpaNm.toFixed(2)} NM.`,
-            'alert',
-            true
-          );
+        // Collision & Grounding Hazard Detection
+        const hazard = detectCollisionHazard(
+          nextOwn,
+          selectedVessel,
+          nextTraffic,
+          worldData.landmarks,
+          worldData.buoys
+        );
+        setCollisionAlarm(hazard);
+        if (hazard && hazard.key !== flagsRef.current.lastAlarmKey) {
+          flagsRef.current.lastAlarmKey = hazard.key;
+          setSilencedAlarmKey(null);
+          pushCrewMsg('Lookout', hazard.message, 'alert', true);
+        } else if (!hazard) {
+          flagsRef.current.lastAlarmKey = '';
         }
+
+        const dangerVessel = nextTraffic.find((t) => t.collisionRisk === 'danger');
 
         // Update Objectives & Evaluation Score
         setObjectives((prevObjs) =>
@@ -441,9 +453,24 @@ export default function App() {
     activeModule,
     activeWpIdx,
     worldData.landmarks,
+    worldData.buoys,
     evalMetrics,
     pushCrewMsg,
   ]);
+
+  // Repeating Bridge Collision Alarm Audio Cadence while active and unacknowledged
+  useEffect(() => {
+    if (screen !== 'simulator' || paused || !collisionAlarm) return;
+    if (silencedAlarmKey === collisionAlarm.key) return;
+
+    maritimeAudio.playCollisionAlarm(collisionAlarm.severity);
+    const repeatMs = collisionAlarm.severity === 'imminent' ? 1900 : 4200;
+    const timer = window.setInterval(() => {
+      maritimeAudio.playCollisionAlarm(collisionAlarm.severity);
+    }, repeatMs);
+
+    return () => window.clearInterval(timer);
+  }, [screen, paused, collisionAlarm, silencedAlarmKey]);
 
   // Bridge Control Handlers
   const handleWheelChange = useCallback((deltaDeg: number) => {
@@ -791,11 +818,37 @@ export default function App() {
               radarGain={radarGain}
               radarSeaClutter={radarSeaClutter}
               radarHeadUp={radarHeadUp}
+              collisionAlarmSeverity={collisionAlarm?.severity ?? null}
               onWheelChange={handleWheelChange}
+              onCenterHelm={() => handleSetWheelExact(0)}
               onTelegraphStep={handleTelegraphOrder}
               onToggleAutopilot={handleToggleAutopilot}
               onEmergencyStop={handleEmergencyStop}
               onOpenInstrument={(panel) => handleOpenInstrument(panel)}
+              onCycleRadarRange={() => {
+                const ranges = [0.75, 1.5, 3, 6, 12];
+                setRadarRangeNm((prev) => {
+                  const idx = ranges.indexOf(prev);
+                  return ranges[(idx + 1) % ranges.length];
+                });
+              }}
+              onToggleRadarMode={() => setRadarHeadUp((prev) => !prev)}
+              onCycleStation={() => {
+                const order: BridgeStation[] = [
+                  'helm',
+                  'port_wing',
+                  'starboard_wing',
+                  'ecdis',
+                  'radar',
+                  'instructor',
+                ];
+                setActiveStation((prev) => {
+                  const idx = order.indexOf(prev);
+                  return order[(idx + 1) % order.length];
+                });
+              }}
+              onSelectStation={(st) => setActiveStation(st)}
+              onSoundWhistle={() => handleSoundWhistle('prolonged')}
             />
 
             {/* Compact Top-Left Repeater Bar (No backdrop-blur over WebGL, solid dark slate) */}
@@ -841,6 +894,57 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            {/* Collision & Grounding Bridge Alarm Banner */}
+            {collisionAlarm && (
+              <div
+                role="alert"
+                className={`absolute top-20 left-1/2 -translate-x-1/2 z-30 w-[min(780px,94vw)] flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg border shadow-2xl ${
+                  collisionAlarm.severity === 'imminent'
+                    ? 'bg-red-950/96 border-red-500 text-red-50'
+                    : 'bg-amber-950/95 border-amber-500 text-amber-50'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 ${
+                      collisionAlarm.severity === 'imminent' ? 'text-red-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold tracking-wide">
+                      {collisionAlarm.severity === 'imminent'
+                        ? 'COLLISION IMMINENT — TAKE EVASIVE ACTION'
+                        : 'COLLISION / GROUNDING WARNING'}
+                    </div>
+                    <div className="text-xs opacity-90 truncate">
+                      {collisionAlarm.message}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => handleSoundWhistle('five_short')}
+                    className="px-2.5 py-1.5 rounded bg-slate-900/90 hover:bg-slate-800 border border-white/20 text-xs font-semibold text-white whitespace-nowrap"
+                  >
+                    5-Short Whistle
+                  </button>
+                  <button
+                    onClick={handleEmergencyStop}
+                    className="px-2.5 py-1.5 rounded bg-red-600 hover:bg-red-500 text-xs font-semibold text-white whitespace-nowrap"
+                  >
+                    All Stop
+                  </button>
+                  <button
+                    onClick={() => setSilencedAlarmKey(collisionAlarm.key)}
+                    className="px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-medium text-white whitespace-nowrap"
+                  >
+                    {silencedAlarmKey === collisionAlarm.key ? 'Silenced' : 'Acknowledge'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Active Failure / Alarm Banner if triggered */}
             {(failures.engineFailure || failures.steeringFailure || failures.gpsLoss) && (
@@ -1101,7 +1205,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Tab 2: Camera Bridge Stations (Drag to look, WASD to walk) */}
+                {/* Tab 2: Camera Bridge Stations & Deck Teleport Pads */}
                 {dockTab === 'stations' && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap gap-1.5">
@@ -1113,6 +1217,7 @@ export default function App() {
                           { id: 'port_wing', label: 'Port Bridge Wing' },
                           { id: 'starboard_wing', label: 'Starboard Wing' },
                           { id: 'captain_chair', label: "Captain's Chair" },
+                          { id: 'instructor', label: 'Instructor Station' },
                           { id: 'chase', label: 'External Chase' },
                         ] as { id: BridgeStation; label: string }[]
                       ).map((st) => (
@@ -1130,7 +1235,7 @@ export default function App() {
                       ))}
                     </div>
                     <span className="text-[11px] text-slate-400">
-                      Drag view to look · Drag 3D wheel/telegraph · WASD to walk bridge
+                      Click floor pads or hold VR Left Grip for parabolic teleport · WASD to walk
                     </span>
                   </div>
                 )}

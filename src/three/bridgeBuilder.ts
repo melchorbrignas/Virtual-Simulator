@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BuoyMark, CoastalLandmark, TrafficVessel } from '../types/maritime';
+import { BridgeStation, BuoyMark, CoastalLandmark, TrafficVessel } from '../types/maritime';
 
 export interface BridgeInteractiveRefs {
   shipRoot: THREE.Group;
@@ -15,6 +15,7 @@ export interface BridgeInteractiveRefs {
   radarScreenMesh: THREE.Mesh;
   ecdisScreenMesh: THREE.Mesh;
   conningScreenMesh: THREE.Mesh;
+  instructorScreenMesh: THREE.Mesh;
   overheadLights: THREE.PointLight[];
   navLights: THREE.Mesh[];
   radarCanvas: HTMLCanvasElement;
@@ -25,6 +26,8 @@ export interface BridgeInteractiveRefs {
   conningTexture: THREE.CanvasTexture;
   crewGroup: THREE.Group;
   clickables: THREE.Object3D[];
+  teleportSurfaces: THREE.Object3D[];
+  teleportPads: THREE.Object3D[];
 }
 
 export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs {
@@ -32,6 +35,8 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
   shipRoot.name = 'OwnShipRoot';
 
   const clickables: THREE.Object3D[] = [];
+  const teleportSurfaces: THREE.Object3D[] = [];
+  const teleportPads: THREE.Object3D[] = [];
 
   // Shared PBR Materials
   const steelDarkMat = new THREE.MeshStandardMaterial({
@@ -195,6 +200,7 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
   wheelhouseFloor.position.set(0, FLOOR_Y - 0.15, -2.2);
   wheelhouseFloor.receiveShadow = true;
   bridgeGroup.add(wheelhouseFloor);
+  teleportSurfaces.push(wheelhouseFloor);
 
   // Port & Starboard outdoor bridge wings (extending to ±14m!)
   const portWingFloor = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.3, 3.2), steelDarkMat);
@@ -202,6 +208,7 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
   const stbdWingFloor = portWingFloor.clone();
   stbdWingFloor.position.x = 10.45;
   bridgeGroup.add(portWingFloor, stbdWingFloor);
+  teleportSurfaces.push(portWingFloor, stbdWingFloor);
 
   // Wing safety railings
   const makeWingRail = (xCenter: number) => {
@@ -470,6 +477,57 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
   paperChart.position.set(3.4, FLOOR_Y + 0.96, -0.2);
   bridgeGroup.add(chartTable, paperChart);
 
+  // Instructor Monitoring Station aft-port
+  const instructorDesk = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.92, 0.72), consoleMat);
+  instructorDesk.position.set(-3.4, FLOOR_Y + 0.46, -0.45);
+  instructorDesk.castShadow = true;
+  instructorDesk.receiveShadow = true;
+
+  const instructorObj = makeScreen(0.9, 0.54, 512, 320);
+  instructorObj.mesh.position.set(-3.4, FLOOR_Y + 1.18, -0.42);
+  instructorObj.mesh.rotation.x = -0.58;
+  const instCtx = instructorObj.canvas.getContext('2d');
+  if (instCtx) {
+    instCtx.fillStyle = '#07101c';
+    instCtx.fillRect(0, 0, 512, 320);
+    instCtx.strokeStyle = '#0ea5e9';
+    instCtx.lineWidth = 3;
+    instCtx.strokeRect(10, 10, 492, 300);
+    instCtx.fillStyle = '#38bdf8';
+    instCtx.font = 'bold 20px monospace';
+    instCtx.fillText('INSTRUCTOR STATION // OOW MONITOR', 28, 46);
+    instCtx.fillStyle = '#94a3b8';
+    instCtx.font = '15px monospace';
+    instCtx.fillText('TRAINING TELEMETRY & FAULT INJECTION', 28, 76);
+    instCtx.strokeStyle = '#1e293b';
+    instCtx.lineWidth = 2;
+    instCtx.strokeRect(26, 98, 220, 184);
+    instCtx.strokeRect(266, 98, 220, 184);
+    instCtx.fillStyle = '#34d399';
+    instCtx.font = 'bold 16px monospace';
+    instCtx.fillText('XR TELEPORT NETWORK', 40, 128);
+    instCtx.fillStyle = '#e2e8f0';
+    instCtx.font = '14px monospace';
+    instCtx.fillText('• HELM / ECDIS / RADAR', 40, 160);
+    instCtx.fillText('• PORT & STBD WINGS', 40, 188);
+    instCtx.fillText('• CAPTAIN CHAIR', 40, 216);
+    instCtx.fillText('• INSTRUCTOR CONSOLE', 40, 244);
+    instCtx.fillStyle = '#f59e0b';
+    instCtx.font = 'bold 16px monospace';
+    instCtx.fillText('ASSESSMENT STATUS', 280, 128);
+    instCtx.fillStyle = '#e2e8f0';
+    instCtx.font = '14px monospace';
+    instCtx.fillText('CPA / TCPA WATCH: LIVE', 280, 160);
+    instCtx.fillText('TRACK ERROR LOG: ARMED', 280, 188);
+    instCtx.fillText('SOUND & VHF LOG: ARMED', 280, 216);
+    instCtx.fillText('VR LOCOMOTION: READY', 280, 244);
+    instructorObj.tex.needsUpdate = true;
+  }
+  const instructorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.6, 0.08), steelDarkMat);
+  instructorFrame.position.set(-3.4, FLOOR_Y + 1.15, -0.45);
+  instructorFrame.rotation.x = -0.58;
+  bridgeGroup.add(instructorDesk, instructorFrame, instructorObj.mesh);
+
   // Bridge Wing Pelorus Compass Repeaters
   for (const wx of [-12.2, 12.2]) {
     const pelorusStand = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 1.15, 14), steelDarkMat);
@@ -477,6 +535,71 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
     const pelorusBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.18, 0.14, 16), brassMat);
     pelorusBowl.position.set(wx, FLOOR_Y + 1.18, -2.8);
     bridgeGroup.add(pelorusStand, pelorusBowl);
+  }
+
+  // =========================================================================
+  // 4b. META XR TELEPORTATION HOTSPOT PADS (Deck, Wings & Instructor)
+  // =========================================================================
+  const padSpecs: { stationId: BridgeStation; x: number; z: number; label: string; color: number }[] = [
+    { stationId: 'helm', x: 0, z: -2.95, label: 'Teleport: Helm Station', color: 0x38bdf8 },
+    { stationId: 'ecdis', x: 1.85, z: -3.55, label: 'Teleport: ECDIS Desk', color: 0x38bdf8 },
+    { stationId: 'radar', x: -1.68, z: -3.55, label: 'Teleport: Radar Console', color: 0x38bdf8 },
+    { stationId: 'port_wing', x: -12.2, z: -2.2, label: 'Teleport: Port Bridge Wing', color: 0x34d399 },
+    { stationId: 'starboard_wing', x: 12.2, z: -2.2, label: 'Teleport: Starboard Bridge Wing', color: 0x34d399 },
+    { stationId: 'captain_chair', x: 2.2, z: -2.1, label: "Teleport: Captain's Chair", color: 0x38bdf8 },
+    { stationId: 'instructor', x: -3.4, z: 0.35, label: 'Teleport: Instructor Station', color: 0xf59e0b },
+  ];
+
+  const padRingGeo = new THREE.RingGeometry(0.28, 0.36, 28);
+  padRingGeo.rotateX(-Math.PI / 2);
+  const padDiscGeo = new THREE.CircleGeometry(0.26, 24);
+  padDiscGeo.rotateX(-Math.PI / 2);
+  const padHitGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.06, 16);
+
+  for (const spec of padSpecs) {
+    const padGroup = new THREE.Group();
+    padGroup.position.set(spec.x, FLOOR_Y + 0.014, spec.z);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    const ringMesh = new THREE.Mesh(padRingGeo, ringMat);
+
+    const discMat = new THREE.MeshBasicMaterial({
+      color: spec.color,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const discMesh = new THREE.Mesh(padDiscGeo, discMat);
+
+    const hitMesh = new THREE.Mesh(
+      padHitGeo,
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitMesh.position.y = 0.02;
+    hitMesh.userData = {
+      controlType: 'teleport_pad',
+      stationId: spec.stationId,
+      label: spec.label,
+      padX: spec.x,
+      padZ: spec.z,
+      baseColor: spec.color,
+      ringMat,
+      discMat,
+    };
+
+    padGroup.add(ringMesh, discMesh, hitMesh);
+    bridgeGroup.add(padGroup);
+    teleportPads.push(hitMesh);
+    clickables.push(hitMesh);
   }
 
   // =========================================================================
@@ -527,6 +650,7 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
     radarScreenMesh: radarObj.mesh,
     ecdisScreenMesh: ecdisObj.mesh,
     conningScreenMesh: conningObj.mesh,
+    instructorScreenMesh: instructorObj.mesh,
     overheadLights: [overheadLight1, overheadLight2],
     navLights,
     radarCanvas: radarObj.canvas,
@@ -537,6 +661,8 @@ export function buildShipAndBridge(maxAnisotropy: number): BridgeInteractiveRefs
     conningTexture: conningObj.tex,
     crewGroup,
     clickables,
+    teleportSurfaces,
+    teleportPads,
   };
 }
 
